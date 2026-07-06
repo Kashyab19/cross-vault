@@ -17,9 +17,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.0.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>GitSHA</key>
+	<string>d7c150c+</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Cross Vault uses the camera to capture front/back photos of your cards and IDs.</string>
 	<key>NSFaceIDUsageDescription</key>

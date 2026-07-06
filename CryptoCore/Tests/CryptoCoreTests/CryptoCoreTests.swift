@@ -6,6 +6,28 @@ final class CryptoCoreTests: XCTestCase {
     let manager = KeyManager()
     let crypto = VaultCrypto()
 
+    // MARK: - Subkey derivation (meta vs secret)
+
+    func testSubkeysAreDeterministicAndDistinct() {
+        let dek = RandomBytes.generate(32)
+        let meta1 = SubKeys.derive(fromDEK: dek, scope: .meta)
+        let meta2 = SubKeys.derive(fromDEK: dek, scope: .meta)
+        let secret = SubKeys.derive(fromDEK: dek, scope: .secret)
+        XCTAssertEqual(meta1, meta2, "derivation must be deterministic")
+        XCTAssertEqual(meta1.count, 32)
+        XCTAssertNotEqual(meta1, secret, "meta and secret keys must differ (domain separation)")
+        XCTAssertNotEqual(meta1, dek)
+    }
+
+    func testMetaKeyCannotDecryptSecretBlob() throws {
+        let dek = RandomBytes.generate(32)
+        let metaKey = SubKeys.derive(fromDEK: dek, scope: .meta)
+        let secretKey = SubKeys.derive(fromDEK: dek, scope: .secret)
+        let blob = try crypto.encrypt(Data("4147 ...".utf8), dek: secretKey)
+        XCTAssertThrowsError(try crypto.decrypt(blob, dek: metaKey),
+                             "browse key must NOT decrypt secret data")
+    }
+
     // MARK: - Record encryption round-trip
 
     func testEncryptDecryptRoundTrip() throws {

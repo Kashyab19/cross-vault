@@ -6,6 +6,10 @@ enum Haptics {
         let g = UINotificationFeedbackGenerator()
         g.notificationOccurred(.success)
     }
+    static func error() {
+        let g = UINotificationFeedbackGenerator()
+        g.notificationOccurred(.error)
+    }
     static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
         let g = UIImpactFeedbackGenerator(style: style)
         g.impactOccurred()

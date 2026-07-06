@@ -1,14 +1,21 @@
 import Foundation
 
-/// One encrypted record as it travels to/from the cloud. The backend sees ONLY this —
-/// an id, an opaque ciphertext blob, and a version for conflict handling. No plaintext,
-/// no field names, nothing.
+/// One encrypted record as it travels to/from the backend. The backend sees ONLY opaque
+/// blobs: a `meta` blob (browse data) and a `secret` blob (sensitive values + photos),
+/// encrypted with *different* keys. `ciphertext` is the legacy single-blob format, kept
+/// optional so old records still decode and can be migrated to the split format.
 public struct EncryptedRecord: Codable, Equatable, Sendable {
     public var id: UUID
-    public var ciphertext: Data
+    public var meta: Data?
+    public var secret: Data?
+    public var ciphertext: Data?   // legacy single-blob (pre-split)
     public var version: Int
-    public init(id: UUID, ciphertext: Data, version: Int) {
+
+    public init(id: UUID, meta: Data? = nil, secret: Data? = nil,
+                ciphertext: Data? = nil, version: Int) {
         self.id = id
+        self.meta = meta
+        self.secret = secret
         self.ciphertext = ciphertext
         self.version = version
     }

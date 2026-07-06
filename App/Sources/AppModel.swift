@@ -50,13 +50,19 @@ final class AppModel: ObservableObject {
 
     #if DEBUG
     private func seedDemo() async {
+        let dek: Data
         if (try? await backend.loadEnvelope()) == nil {
-            _ = try? await repository.enroll(passphrase: "demo-passphrase")
+            guard let r = try? await repository.enroll(passphrase: "demo-passphrase") else { return }
+            dek = r.dek
         } else {
-            try? await repository.unlock(passphrase: "demo-passphrase")
+            guard let d = try? await repository.unlock(passphrase: "demo-passphrase") else { return }
+            dek = d
         }
+        try? KeychainKeyStore.save(dek)
         recoveryKeyToShow = nil
-        for s in AppModel.demoSamples() { try? await repository.save(s) }
+        for (item, secret) in AppModel.demoSamples() {
+            try? await repository.save(item: item, secret: secret, dek: dek)
+        }
         showLockCeremony = false
         await refresh()
         phase = .unlocked
@@ -65,9 +71,10 @@ final class AppModel: ObservableObject {
 
     func enroll(passphrase: String) async {
         do {
-            let recoveryKey = try await repository.enroll(passphrase: passphrase)
+            let (dek, recoveryKey) = try await repository.enroll(passphrase: passphrase)
+            try? KeychainKeyStore.save(dek)      // DEK lives in the Enclave; reveals draw from it
+            canUseBiometricUnlock = KeychainKeyStore.exists()
             recoveryKeyToShow = recoveryKey.base32CrockfordGrouped()
-            await persistSessionKey()
             await refresh()
             phase = .unlocked
         } catch {
@@ -77,8 +84,9 @@ final class AppModel: ObservableObject {
 
     func unlock(passphrase: String) async {
         do {
-            try await repository.unlock(passphrase: passphrase)
-            await persistSessionKey()
+            let dek = try await repository.unlock(passphrase: passphrase)
+            try? KeychainKeyStore.save(dek)
+            canUseBiometricUnlock = KeychainKeyStore.exists()
             await refresh()
             phase = .unlocked
         } catch {
@@ -90,7 +98,7 @@ final class AppModel: ObservableObject {
     func unlockWithBiometrics() async {
         do {
             let key = try KeychainKeyStore.load(reason: "Unlock your vault")
-            await repository.unlock(dek: key)
+            try await repository.unlock(dek: key)
             await refresh()
             phase = .unlocked
         } catch {
@@ -118,28 +126,6 @@ final class AppModel: ObservableObject {
         phase = .needsEnrollment
     }
 
-    /// Settings toggle: enable/disable one-glance biometric unlock.
-    func setBiometricUnlock(_ enabled: Bool) async {
-        if enabled {
-            await persistSessionKey()
-        } else {
-            KeychainKeyStore.delete()
-            canUseBiometricUnlock = false
-        }
-    }
-
-    /// Stash the unlocked data key in the Keychain behind biometrics for fast re-entry.
-    private func persistSessionKey() async {
-        guard let key = await repository.exportSessionKey() else { return }
-        do {
-            try KeychainKeyStore.save(key)
-            canUseBiometricUnlock = true
-        } catch {
-            // Non-fatal: passphrase unlock still works; just no one-glance unlock.
-            canUseBiometricUnlock = false
-        }
-    }
-
     // MARK: - Items
 
     func refresh() async {
@@ -152,22 +138,84 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Save an edit to an existing item (e.g. color change) — no lock ceremony.
+    /// Look up the current copy of an item by id (active or archived).
+    func item(id: UUID) -> Item? {
+        items.first { $0.id == id } ?? archivedItems.first { $0.id == id }
+    }
+
+    /// Payment cards a subscription can be billed to.
+    var paymentCards: [Item] {
+        items.filter { $0.category == .creditCard || $0.category == .debitCard }
+    }
+
+    /// Subscriptions billed to a given card, soonest renewal first (undated last, then by name).
+    func subscriptions(forCard id: UUID) -> [Item] {
+        items.filter { $0.category == .subscription && $0.linkedItemID == id }
+            .sorted { a, b in
+                switch (a.nextRenewal(), b.nextRenewal()) {
+                case let (x?, y?): return x < y
+                case (_?, nil):    return true
+                case (nil, _?):    return false
+                case (nil, nil):   return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+                }
+            }
+    }
+
+    /// Browse-only edit (color, expiry) — meta key only, no biometric.
     func update(_ item: Item) async {
-        do { try await repository.save(item); await refresh() }
+        do { try await repository.updateMeta(item); await refresh() }
         catch { errorMessage = "Couldn't update this item." }
     }
 
     func archive(_ item: Item) async {
         var it = item; it.archived = true; it.updatedAt = Date()
-        do { try await repository.save(it); await refresh() }
+        do { try await repository.updateMeta(it); await refresh() }
         catch { errorMessage = "Couldn't archive this item." }
     }
 
     func unarchive(_ item: Item) async {
         var it = item; it.archived = false; it.updatedAt = Date()
-        do { try await repository.save(it); await refresh() }
+        do { try await repository.updateMeta(it); await refresh() }
         catch { errorMessage = "Couldn't restore this item." }
+    }
+
+    /// How many active items are currently pinned (the quick-access section caps at `maxPins`).
+    static let maxPins = 3
+    var pinnedCount: Int { items.filter { $0.isPinned }.count }
+
+    func pin(_ item: Item) async {
+        guard !item.isPinned, pinnedCount < AppModel.maxPins else { return }
+        var it = item; it.pinned = true; it.updatedAt = Date()
+        do { try await repository.updateMeta(it); await refresh() }
+        catch { errorMessage = "Couldn't pin this item." }
+    }
+
+    func unpin(_ item: Item) async {
+        var it = item; it.pinned = false; it.updatedAt = Date()
+        do { try await repository.updateMeta(it); await refresh() }
+        catch { errorMessage = "Couldn't unpin this item." }
+    }
+
+    /// Add or edit an item INCLUDING its secret values — requires the biometric-released DEK.
+    func saveItem(_ item: Item, secret: ItemSecret, isNew: Bool) async {
+        do {
+            let dek = try KeychainKeyStore.load(reason: isNew ? "Save this item" : "Save changes")
+            try await repository.save(item: item, secret: secret, dek: dek)
+            await refresh()
+            if isNew { showLockCeremony = true }
+        } catch {
+            errorMessage = "Couldn't save. Please authenticate and try again."
+        }
+    }
+
+    /// Just-in-time reveal of an item's secret (values + photos). Triggers biometric via Keychain.
+    func revealSecret(for item: Item) async -> ItemSecret? {
+        do {
+            let dek = try KeychainKeyStore.load(reason: "Reveal sensitive details")
+            return try await repository.revealSecret(id: item.id, dek: dek)
+        } catch {
+            return nil
+        }
     }
 
     /// Manual `order` first (ascending); items without an order fall back to most-recent.
@@ -188,52 +236,40 @@ final class AppModel: ObservableObject {
         arr.move(fromOffsets: source, toOffset: destination)
         for i in arr.indices { arr[i].order = i }
         items = arr
-        for item in arr { try? await repository.save(item) }
+        for item in arr { try? await repository.updateMeta(item) }
     }
 
     #if DEBUG
-    static func demoSamples() -> [Item] {
+    static func demoSamples() -> [(Item, ItemSecret)] {
         let now = Date()
-        func card(_ title: String, _ cat: Item.Category, _ country: Item.Country,
-                  _ fields: [Item.Field], _ skin: Item.Skin, _ order: Int) -> Item {
-            Item(id: UUID(), title: title, category: cat, country: country,
-                 fields: fields, skin: skin, createdAt: now, updatedAt: now, order: order)
+        func make(_ title: String, _ cat: Item.Category, _ country: Item.Country,
+                  number: String? = nil, cvv: String? = nil, idNumber: String? = nil,
+                  _ skin: Item.Skin, _ order: Int, expiryDays: Int? = nil) -> (Item, ItemSecret) {
+            var values: [String: String] = [:]
+            var fields: [Item.Field] = []
+            if let number { values["Number"] = number; fields.append(.init(label: "Number", value: "", sensitive: true)) }
+            if let cvv { values["CVV"] = cvv; fields.append(.init(label: "CVV", value: "", sensitive: true)) }
+            if let idNumber { values["ID Number"] = idNumber; fields.append(.init(label: "ID Number", value: "", sensitive: true)) }
+            let item = Item(id: UUID(), title: title, category: cat, country: country,
+                            fields: fields, skin: skin, createdAt: now, updatedAt: now, order: order,
+                            expiry: expiryDays.map { now.addingTimeInterval(Double($0) * 86_400) },
+                            last4: VaultRepository.last4(from: values))
+            return (item, ItemSecret(id: item.id, values: values))
         }
         return [
-            card("Sapphire Reserve", .creditCard, .us,
-                 [.init(label: "Number", value: "4147 2025 1188 6043", sensitive: true),
-                  .init(label: "Expiry", value: "08/29", sensitive: false),
-                  .init(label: "CVV", value: "221", sensitive: true)],
-                 .init(network: "Visa", bank: "Chase", hexColor: "#1B3A6B"), 0),
-            card("Platinum", .creditCard, .us,
-                 [.init(label: "Number", value: "3782 822463 10005", sensitive: true),
-                  .init(label: "Expiry", value: "11/27", sensitive: false),
-                  .init(label: "CVV", value: "1234", sensitive: true)],
-                 .init(network: "Amex", bank: "American Express", hexColor: "#2C3E50"), 1),
-            card("HDFC Millennia", .debitCard, .india,
-                 [.init(label: "Number", value: "6075 8800 1234 9912", sensitive: true),
-                  .init(label: "Expiry", value: "03/28", sensitive: false)],
-                 .init(network: "RuPay", bank: "HDFC", hexColor: "#0A6E4F"), 2),
-            card("ICICI Coral", .debitCard, .india,
-                 [.init(label: "Number", value: "5241 0900 7766 1188", sensitive: true),
-                  .init(label: "Expiry", value: "06/26", sensitive: false)],
-                 .init(network: "Mastercard", bank: "ICICI", hexColor: "#8C3A2F"), 3),
-            card("PAN Card", .governmentID, .india,
-                 [.init(label: "PAN", value: "ABCDE1234F", sensitive: true)],
-                 .init(bank: "Income Tax Dept", hexColor: "#3A3A52"), 4),
+            make("Sapphire Reserve", .creditCard, .us, number: "4147 2025 1188 6043", cvv: "221",
+                 .init(network: "Visa", bank: "Chase", hexColor: "#1B3A6B"), 0, expiryDays: 1200),
+            make("Platinum", .creditCard, .us, number: "3782 822463 10005", cvv: "1234",
+                 .init(network: "Amex", bank: "American Express", hexColor: "#2C3E50"), 1, expiryDays: 25),
+            make("HDFC Millennia", .debitCard, .india, number: "6075 8800 1234 9912",
+                 .init(network: "RuPay", bank: "HDFC", hexColor: "#0A6E4F"), 2, expiryDays: -15),
+            make("ICICI Coral", .debitCard, .india, number: "5241 0900 7766 1188",
+                 .init(network: "Mastercard", bank: "ICICI", hexColor: "#8C3A2F"), 3, expiryDays: 400),
+            make("PAN Card", .governmentID, .india, idNumber: "ABCDE1234F",
+                 .init(bank: "Income Tax Dept", hexColor: "#3A3A52"), 4, expiryDays: 800),
         ]
     }
     #endif
-
-    func save(_ item: Item) async {
-        do {
-            try await repository.save(item)
-            await refresh()
-            showLockCeremony = true
-        } catch {
-            errorMessage = "Couldn't save this item."
-        }
-    }
 
     func delete(_ item: Item) async {
         do {
@@ -242,11 +278,6 @@ final class AppModel: ObservableObject {
         } catch {
             errorMessage = "Couldn't delete this item."
         }
-    }
-
-    /// Face ID gate for revealing a sensitive value.
-    func revealAuthorized() async -> Bool {
-        await BiometricAuth.authenticate(reason: "Reveal sensitive details")
     }
 
     private static func backendFileURL() -> URL {

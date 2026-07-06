@@ -4,12 +4,15 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("autoLockOnExit") private var autoLockOnExit = true
-    @State private var biometricEnabled = false
+    @AppStorage("walletViewMode") private var defaultView: WalletViewMode = .list
     @State private var showEraseConfirm = false
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+        if let sha = Bundle.main.infoDictionary?["GitSHA"] as? String, !sha.isEmpty {
+            return "\(v) (\(b)) · \(sha)"
+        }
         return "\(v) (\(b))"
     }
 
@@ -17,12 +20,8 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    Toggle(isOn: $biometricEnabled) {
-                        Label("Unlock with \(BiometricAuth.name)", systemImage: BiometricAuth.symbol)
-                    }
-                    .onChange(of: biometricEnabled) { _, on in
-                        Task { await model.setBiometricUnlock(on) }
-                    }
+                    Label("\(BiometricAuth.name) protects every reveal", systemImage: BiometricAuth.symbol)
+                        .foregroundStyle(.secondary)
 
                     Toggle(isOn: $autoLockOnExit) {
                         Label("Lock when I leave the app", systemImage: "lock.rotation")
@@ -36,12 +35,26 @@ struct SettingsView: View {
                 } header: {
                     Text("Security")
                 } footer: {
-                    Text("Auto-lock re-secures the vault whenever Cross Vault goes to the background.")
+                    Text("Sensitive values and photos are decrypted one at a time, only behind \(BiometricAuth.name). Auto-lock re-secures the vault whenever Cross Vault goes to the background.")
+                }
+
+                Section {
+                    Picker(selection: $defaultView) {
+                        ForEach(WalletViewMode.allCases, id: \.self) { mode in
+                            Label(mode.title, systemImage: mode.icon).tag(mode)
+                        }
+                    } label: {
+                        Label("Default view", systemImage: defaultView.icon)
+                    }
+                } header: {
+                    Text("Display")
+                } footer: {
+                    Text("How items appear on your home screen. You can still switch anytime with the view button at the top.")
                 }
 
                 Section {
                     LabeledContent {
-                        Text("End-to-end").foregroundStyle(.green)
+                        Text("On-device").foregroundStyle(.green)
                     } label: {
                         Label("Encryption", systemImage: "checkmark.shield.fill")
                     }
@@ -49,6 +62,11 @@ struct SettingsView: View {
                         Text(version).foregroundStyle(.secondary)
                     } label: {
                         Label("Version", systemImage: "number")
+                    }
+                    LabeledContent {
+                        Text("Kashyab").foregroundStyle(.secondary)
+                    } label: {
+                        Label("Made by", systemImage: "hammer")
                     }
                 } header: {
                     Text("About")
@@ -73,7 +91,6 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onAppear { biometricEnabled = model.canUseBiometricUnlock }
             .confirmationDialog("Erase everything?", isPresented: $showEraseConfirm, titleVisibility: .visible) {
                 Button("Erase All Data", role: .destructive) {
                     dismiss()

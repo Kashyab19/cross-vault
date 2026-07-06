@@ -44,6 +44,10 @@ struct EnrollView: View {
             .padding(.horizontal)
 
             Spacer()
+
+            Text("Made by Kashyab")
+                .font(.footnote)
+                .foregroundStyle(.tertiary)
         }
         .padding()
     }

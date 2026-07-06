@@ -35,8 +35,30 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kashyabmurali.crossvault
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "6.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: SD7WX5AQW8
+    preBuildScripts:
+      - name: Stamp version from git
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT"
+          if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            echo "warning: not a git repository — leaving version unchanged"
+            exit 0
+          fi
+          build=$(git rev-list --count HEAD)
+          sha=$(git rev-parse --short HEAD)
+          # Ignore the plist's own churn when deciding if the tree is dirty.
+          if [ -n "$(git status --porcelain | grep -v 'App/Info.plist' || true)" ]; then sha="${sha}+"; fi
+          short="${MARKETING_VERSION:-1.0}.${build}"
+          plist="$SRCROOT/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${short}" "$plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short}" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${build}" "$plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${build}" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :GitSHA ${sha}" "$plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :GitSHA string ${sha}" "$plist"
+          echo "Stamped ${short} (build ${build}) ${sha} into source Info.plist"

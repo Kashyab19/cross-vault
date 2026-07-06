@@ -1,6 +1,6 @@
 # Cross Vault
 
-End-to-end encrypted iOS vault for cards, IDs & accounts across countries — zero-knowledge, only you hold the key.
+Encrypted iOS vault for cards, IDs & accounts across countries — your details encrypted on-device and kept behind Face ID.
 
 A private reference vault (cards, government IDs, bank/brokerage accounts, insurance) for a
 cross-border life. Everything is encrypted on-device before it's ever stored, so the backend
